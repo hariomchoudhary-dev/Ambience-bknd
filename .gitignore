@@ -1,0 +1,16 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Runtime SQLite database (auto-created & seeded by database.py)
+*.db
+*.sqlite
+*.sqlite3
+
+# Environment / IDE
+.env
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
