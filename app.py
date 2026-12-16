@@ -9,6 +9,7 @@ from datetime import datetime, timezone, timedelta
 # Ensure local backend modules can be imported
 sys.path.insert(0, os.path.dirname(__file__))
 
+from env_loader import get_env
 from database import get_connection, init_db, generate_hash
 from ai_engine import (
     analyze_product_storage_requirements, 
@@ -19,8 +20,11 @@ from ai_engine import (
 )
 from sap_service import SAPIntegrationSuite
 
-PORT = 8000
-FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend"))
+HOST = get_env("AMBIANCE_HOST", "127.0.0.1")
+PORT = int(get_env("PORT") or get_env("AMBIANCE_PORT", "8000"))
+_raw_frontend_dir = get_env("AMBIANCE_FRONTEND_DIR", "../frontend")
+FRONTEND_DIR = os.path.abspath(_raw_frontend_dir if os.path.isabs(_raw_frontend_dir) else os.path.join(os.path.dirname(__file__), _raw_frontend_dir))
+CORS_ALLOW_ORIGIN = get_env("CORS_ALLOW_ORIGIN", "*")
 
 sap_suite = SAPIntegrationSuite(get_connection)
 
@@ -28,20 +32,31 @@ class AmbianceApiHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=FRONTEND_DIR, **kwargs)
 
+    def _is_authorized(self) -> bool:
+        if get_env("AMBIANCE_REQUIRE_API_KEY", "false").lower() != "true":
+            return True
+        expected_key = get_env("AMBIANCE_API_SECRET", "")
+        if not expected_key:
+            return True
+        header_key = self.headers.get("X-API-Key", "")
+        auth_header = self.headers.get("Authorization", "")
+        bearer_key = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+        return header_key == expected_key or bearer_key == expected_key
+
     def _send_json(self, data, status_code=200):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", CORS_ALLOW_ORIGIN)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
         self.end_headers()
         self.wfile.write(json.dumps(data, indent=2).encode("utf-8"))
 
     def do_OPTIONS(self):
         self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", CORS_ALLOW_ORIGIN)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
         self.end_headers()
 
     def _read_body_json(self):
@@ -61,12 +76,33 @@ class AmbianceApiHandler(http.server.SimpleHTTPRequestHandler):
 
         # API routing
         if path.startswith("/api/"):
+            if not self._is_authorized():
+                self._send_json({"error": "Unauthorized: invalid or missing API key"}, 401)
+                return
             try:
                 self.handle_api_get(path, query)
             except Exception as e:
                 import traceback
                 traceback.print_exc()
                 self._send_json({"error": str(e)}, 500)
+            return
+
+        # Serve public non-secret frontend runtime config from .env
+        if path == "/env.js":
+            public_env = {
+                "API_BASE_URL": get_env("AMBIANCE_API_BASE_URL", ""),
+                "API_PREFIX": get_env("AMBIANCE_API_PREFIX", "/api"),
+                "APP_ENV": get_env("AMBIANCE_APP_ENV", "development"),
+                "QP_ROLE_LABEL": get_env("AMBIANCE_QP_ROLE_LABEL", "Certified Qualified Person (QP) / S/4HANA Quality Lead"),
+                "DEFAULT_BATCH_ID": get_env("AMBIANCE_DEFAULT_BATCH_ID", "BAT-IN-VAX01"),
+                "DEFAULT_COMPANY_ID": get_env("AMBIANCE_DEFAULT_COMPANY_ID", "CMP-IN-101")
+            }
+            js_payload = f"window.__AMBIANCE_ENV__ = {json.dumps(public_env)};\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(js_payload.encode("utf-8"))
             return
 
         # Serve frontend static assets (default)
@@ -78,6 +114,9 @@ class AmbianceApiHandler(http.server.SimpleHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         if path.startswith("/api/"):
+            if not self._is_authorized():
+                self._send_json({"error": "Unauthorized: invalid or missing API key"}, 401)
+                return
             try:
                 self.handle_api_post(path)
             except Exception as e:
@@ -117,10 +156,10 @@ class AmbianceApiHandler(http.server.SimpleHTTPRequestHandler):
                     "database": "Relational & Time-Series Engine (SQLite/PostgreSQL)",
                     "sap_btp": {
                         "status": "CONNECTED",
-                        "tenant": "SAP-BTP-EU10-PRD",
+                        "tenant": get_env("SAP_BTP_TENANT", "SAP-BTP-EU10-PRD"),
                         "integration_suite": "ACTIVE",
                         "cloud_connector": "TUNNEL_ESTABLISHED",
-                        "s4hana_core": "S/4HANA 2023 FPS02 - ONLINE"
+                        "s4hana_core": get_env("SAP_S4HANA_SYSTEM", "S/4HANA 2023 FPS02 - ONLINE")
                     }
                 },
                 "metrics": {
@@ -1035,12 +1074,13 @@ class ReusableTCPServer(socketserver.TCPServer):
 
 def run_server():
     init_db()
-    server_address = ("127.0.0.1", PORT)
+    server_address = (HOST, PORT)
+    display_host = "localhost" if HOST in ("127.0.0.1", "0.0.0.0") else HOST
     print(f"============================================================", flush=True)
     print(f"  AMBIANCE - Protecting What Matters Most", flush=True)
     print(f"  Reference Prototype Server Running at:", flush=True)
-    print(f"  👉 http://localhost:{PORT}", flush=True)
-    print(f"  👉 REST API Endpoints at http://localhost:{PORT}/api/", flush=True)
+    print(f"  👉 http://{display_host}:{PORT} (bind {HOST}:{PORT})", flush=True)
+    print(f"  👉 REST API Endpoints at http://{display_host}:{PORT}/api/", flush=True)
     print(f"============================================================", flush=True)
     with ReusableTCPServer(server_address, AmbianceApiHandler) as httpd:
         try:

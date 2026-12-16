@@ -2,6 +2,8 @@ import json
 import random
 from datetime import datetime, timezone
 
+from env_loader import get_env
+
 class SAPIntegrationSuite:
     """
     Implements DIAGRAM 4: SAP Integration: Register a Batch
@@ -10,6 +12,17 @@ class SAPIntegrationSuite:
 
     def __init__(self, db_conn_fn):
         self.get_conn = db_conn_fn
+        self.btp_tenant = get_env("SAP_BTP_TENANT", "SAP-BTP-EU10-PRD")
+        self.btp_base_url = get_env("SAP_BTP_BASE_URL", "")
+        self.btp_client_id = get_env("SAP_BTP_CLIENT_ID", "")
+        self.btp_client_secret = get_env("SAP_BTP_CLIENT_SECRET", "")
+        self.s4_system_label = get_env("SAP_S4HANA_SYSTEM_LABEL", "SAP S/4HANA 2023 Enterprise Core (On-Prem / RISE with SAP)")
+        self.plant = get_env("SAP_PLANT", "PL10")
+        self.storage_location = get_env("SAP_STORAGE_LOCATION", "SL02")
+        self.warehouse_number = get_env("SAP_WAREHOUSE_NUMBER", "WH01")
+        self.batch_endpoint = get_env("SAP_ODATA_BATCH_ENDPOINT", "/sap/opu/odata/sap/API_BATCH_SRV/Batch")
+        self.ewm_endpoint = get_env("SAP_ODATA_EWM_ENDPOINT", "/sap/opu/odata/sap/API_EWM_BIN_SRV/StorageBinReservation")
+        self.qm_endpoint = get_env("SAP_ODATA_QM_ENDPOINT", "/sap/opu/odata/sap/API_QM_NOTIFICATION_SRV/Notification")
 
     def log_sap_transaction(self, service: str, endpoint: str, method: str, status_code: int, payload: dict, response: dict):
         try:
@@ -43,7 +56,7 @@ class SAPIntegrationSuite:
         Step 6: Confirm + storage specs
         """
         now_iso = datetime.now(timezone.utc).isoformat()
-        odata_endpoint = "/sap/opu/odata/sap/API_BATCH_SRV/Batch"
+        odata_endpoint = self.batch_endpoint
 
         # 1. Simulate OData Payload from Backend to BTP
         odata_payload = {
@@ -57,8 +70,8 @@ class SAPIntegrationSuite:
                 "MaxLightLux": storage_spec.get("light_max_lux"),
                 "DigitalTwinCode": storage_spec.get("digital_twin_id", "DT-GEN")
             },
-            "Plant": "PL10",
-            "StorageLocation": "SL02"
+            "Plant": self.plant,
+            "StorageLocation": self.storage_location
         }
 
         # 2. Simulate BTP mapping to S/4HANA BAPI BAPI_BATCH_CREATE
@@ -69,7 +82,7 @@ class SAPIntegrationSuite:
             "d": {
                 "SapBatchId": sap_batch_num,
                 "MaterialDocument": sap_doc_num,
-                "System": "SAP S/4HANA 2023 Enterprise Core (On-Prem / RISE with SAP)",
+                "System": self.s4_system_label,
                 "BatchStatus": "RESTRICTED_UNTIL_RELEASE",
                 "EWM_Integration": "ACTIVE",
                 "QualityInspectionLot": f"Q-LOT-{random.randint(100000, 999999)}",
@@ -118,7 +131,7 @@ class SAPIntegrationSuite:
             "StartDate": start_date,
             "EndDate": end_date,
             "StorageType": "COLD_CHAIN_CLIMATE_CONTROLLED",
-            "WarehouseNumber": "WH01"
+            "WarehouseNumber": self.warehouse_number
         }
 
         response = {
@@ -133,7 +146,7 @@ class SAPIntegrationSuite:
 
         self.log_sap_transaction(
             service="SAP_S4HANA_EWM",
-            endpoint="/sap/opu/odata/sap/API_EWM_BIN_SRV/StorageBinReservation",
+            endpoint=self.ewm_endpoint,
             method="POST",
             status_code=200,
             payload=odata_payload,
@@ -169,7 +182,7 @@ class SAPIntegrationSuite:
 
         self.log_sap_transaction(
             service="SAP_S4HANA_QM",
-            endpoint="/sap/opu/odata/sap/API_QM_NOTIFICATION_SRV/Notification",
+            endpoint=self.qm_endpoint,
             method="POST",
             status_code=201,
             payload=payload,

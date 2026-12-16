@@ -2,9 +2,13 @@ import sqlite3
 import os
 import json
 import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "ambience.db")
+from env_loader import get_env
+
+_raw_db_path = get_env("AMBIANCE_DB_PATH", "ambience.db")
+DB_PATH = _raw_db_path if os.path.isabs(_raw_db_path) else os.path.join(os.path.dirname(__file__), _raw_db_path)
 
 def get_connection():
     conn = sqlite3.connect(DB_PATH)
@@ -186,6 +190,9 @@ def init_db(force_reseed=False):
     conn.close()
 
 def generate_hash(data_str: str) -> str:
+    secret = get_env("AMBIANCE_CUSTODY_HASH_SECRET", "")
+    if secret:
+        return hmac.new(secret.encode("utf-8"), data_str.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
     return hashlib.sha256(data_str.encode("utf-8")).hexdigest()[:16]
 
 def seed_initial_data(conn):
