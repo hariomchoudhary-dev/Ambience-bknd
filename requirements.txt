@@ -1,0 +1,7 @@
+# Ambiance Backend Python Dependencies
+# -----------------------------------------------------------------------------
+# This backend is built 100% on the Python 3.10+ Standard Library
+# (http.server, socketserver, sqlite3, json, urllib.parse, hashlib, hmac, math).
+#
+# No external PyPI packages are required.
+# Running `pip install -r requirements.txt` will succeed cleanly with exit code 0.
